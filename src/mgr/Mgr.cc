@@ -89,10 +89,10 @@ Mgr::~Mgr()
 
 void Mgr::shutdown()
 {
-  if (initialized) {
-    AdminSocket *admin_socket = g_ceph_context->get_admin_socket();
-    admin_socket->unregister_commands(this);
-  }
+  // Unconditional: init() registers these before `initialized` is ever set,
+  // and it is never set at all if a module gets stuck loading.
+  AdminSocket *admin_socket = g_ceph_context->get_admin_socket();
+  admin_socket->unregister_commands(this);
 
   finisher.wait_for_empty();
   finisher.stop();
@@ -869,7 +869,7 @@ bool Mgr::got_mgr_map(const MgrMap& m)
   return false;
 }
 
-bool Mgr::exceeded_initialization_expiration()
+bool Mgr::exceeded_initialization_expiration() const
 {
   // initialization_start_time=0 when module loading hasn't started yet,
   // so we know we can't have exceeded the time expiration.
@@ -881,18 +881,10 @@ bool Mgr::exceeded_initialization_expiration()
   auto time_elapsed = ceph::coarse_mono_clock::now() - initialization_start_time;
   dout(20) << "time elapsed since mgr module loading began: " << time_elapsed << dendl;
 
-  // Reset start time if the expiration time has been exceeded.
-  // Signal initialization=true so the mgr forcibly sends an "active" beacon
+  // Leaving the clock running keeps this monotonic, so once the expiration is
+  // exceeded the beacon keeps reporting the mgr available.
   auto expiration = g_conf().get_val<std::chrono::milliseconds>("mgr_module_load_expiration");
-  bool exceeded_expiration = time_elapsed > expiration;
-  if (exceeded_expiration) {
-    std::lock_guard l(lock);
-    initialization_start_time = ceph::coarse_mono_clock::zero();
-    initializing = false;
-    initialized = true;
-  }
-
-  return exceeded_expiration;
+  return time_elapsed > expiration;
 }
 
 void Mgr::handle_mgr_digest(ref_t<MMgrDigest> m)
